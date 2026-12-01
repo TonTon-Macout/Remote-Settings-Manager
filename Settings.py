@@ -1,4 +1,4 @@
-VERSION = "1.1.6"
+VERSION = "1.1.9"
 NAME = "RSM" # 
 
 TEST_SPLASH = 0.1 # пауза при заполнении прогрес бара
@@ -3954,6 +3954,9 @@ class WebBrowser(QMainWindow):
         refresh_action = menu.addAction(QIcon(resource_path("refresh.png")), "Обновить")
         refresh_action.triggered.connect(self.refresh_page)
 
+        clear_cache_action = menu.addAction(QIcon(resource_path("trash.png")), "Очистить кеш")
+        clear_cache_action.triggered.connect(self.clear_browser_cache)
+
         clear_device_data_action = menu.addAction(QIcon(resource_path("trash.png")), "Очистить кеш и данные")
         clear_device_data_action.triggered.connect(self.clear_device_cache_and_data)
         
@@ -4118,8 +4121,13 @@ class WebBrowser(QMainWindow):
         QApplication.clipboard().setText(url)
 
     def clear_browser_cache(self):
-        self.profile.clearHttpCache()
-        self.refresh_page()
+        try:
+            self.profile.clearHttpCache()
+            Debug.info("[clear_browser_cache] HTTP-кеш очищен")
+            self.refresh_page()
+        except Exception as e:
+            Debug.error(f"[clear_browser_cache] Ошибка: {e}")
+            QMessageBox.warning(self, "Ошибка", f"Не удалось очистить кеш: {e}")
 
 
     def check_device_availability(self, url, callback):
@@ -4227,28 +4235,43 @@ class DiscoverWorker(QRunnable):
         self.ha_port = ha_port
         self.ui_search = ui_search
     
+    
     def run(self):
         try:
             if self.stop_flag.value == 1:
                 return
-            # Ищем Settings    
+    
+            # Ищем Settings
             if self.settings_search:
                 url = f"http://{self.ip}/settings?action=discover"
+    
                 try:
                     response = requests.get(url, timeout=self.timeout)
+    
+                    # Новый API: старый эндпоинт больше не поддерживается
+                    if response.status_code == 405:
+                        url = f"http://{self.ip}/discover"
+                        response = requests.get(url, timeout=self.timeout)
+    
                     if response.status_code == 200:
+                        response.encoding = 'utf-8'
                         data = response.json()
                         name = data.get('name', '')
-                        self.signals.result.emit(f"{name} at http://{self.ip}/ settings")
-                        return 
+                        self.signals.result.emit(
+                            f"{name} at http://{self.ip}/ settings"
+                        )
+                        return
+    
                 except requests.RequestException:
                     pass
+                
             # Wled       
             if self.wled_search:
                 url = f"http://{self.ip}/json/info"
                 try:
                     response = requests.get(url, timeout=self.timeout)
                     if response.status_code == 200:
+                        response.encoding = 'utf-8'
                         data = response.json()
                         name = data.get('name', f"WLED_{self.ip}")
                         self.signals.result.emit(f"{name} at http://{self.ip}/ wled")
@@ -4275,7 +4298,11 @@ class DiscoverWorker(QRunnable):
                     # Получаем содержимое страницы
                     response = requests.get(f"http://{self.ip}/", timeout=self.timeout, verify=False, allow_redirects=True)
                     if response.status_code == 200:
-                        soup = BeautifulSoup(response.text, "html.parser") 
+                        try:
+                            html = response.content.decode('utf-8')
+                        except UnicodeDecodeError:
+                            html = response.text
+                        soup = BeautifulSoup(html, "html.parser") 
                         title_tag = soup.title.string.strip() if soup.title and soup.title.string else None
                         og_title = None
                         meta_title = None 
@@ -6570,12 +6597,70 @@ class SettingsDialog(QDialog):
         self.parent.save_settings()
 
 class SplashScreen(QWidget):
+    SPLASH_SNOWMAN = {
+        "title": {
+            "visible": True,
+            "text": "Red Snow Man",
+            "color": "#ffffff",
+            "font_size": 20,
+            "font_weight": 900,
+            "shadow_color": (255, 0, 0, 230),
+            "shadow_blur": 12,
+            "x": None, "y": None, "width": None, "height": None,
+        },
+        "version": {
+            "visible": True,
+            "text": f"Версия {VERSION}",
+            "color": "#cccccc",
+            "font_size": 12,
+            "x": None, "y": None, "width": None, "height": None,
+        },
+        "progress": {
+            "x": None, "y": None, "width": None, "height": None,
+            "background": "rgba(180, 0, 0, 90)",
+            "chunk": "rgba(200, 0, 0, 200)",
+            "border_radius": 9,
+        },
+    }
+
+    SPLASH_NORMAL = {
+        "title": {
+            "visible": False,             # имя написанно на сплешскрине
+            "text": "",
+            "color": "#ffffff",
+            "font_size": 20,
+            "font_weight": 900,
+            "shadow_color": (255, 0, 0, 230),
+            "shadow_blur": 12,
+            "x": 20, "y": 220, "width": 360, "height": 28,
+        },
+        "version": {
+            "visible": True,
+            "text": f"Версия {VERSION}",
+            "color": "#cccccc",
+            "font_size": 10,
+            "alignment": "left",
+            "x": 45,
+            "y": 290,
+            "width": 360,
+            "height": 20,
+        },
+        "progress": {
+            "x": 120,
+            "y": 330,
+            "width": 160,
+            "height": 18,
+            "background": "rgba(10, 170, 210, 100)",
+            "chunk": "rgba(14, 60, 100, 220)",
+            "border_radius": 6,
+        },
+    }
+
     def __init__(self):
         super().__init__()
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        
-        # Загружаем настройки для определения splash screen
+
         self.snow_man = False
         self.snow_man_swch = True
         if os.path.exists("settings.json"):
@@ -6583,77 +6668,88 @@ class SplashScreen(QWidget):
                 settings = json.load(f)
                 self.snow_man = settings.get("snow_man", False)
                 self.snow_man_swch = settings.get("snow_man_swch", True)
-        
-        # Выбираем изображение splash screen
+
+        self.use_snowman = self.snow_man and self.snow_man_swch
+        self.splash_config = self.SPLASH_SNOWMAN if self.use_snowman else self.SPLASH_NORMAL
+
         splash_image = self.get_splash_image()
         self.pixmap = QPixmap(resource_path(splash_image))
         if not self.pixmap.isNull():
             self.setFixedSize(self.pixmap.size())
         else:
             self.setFixedSize(400, 300)
-        
-        # Центрируем на экране
+
         screen = QApplication.primaryScreen().geometry()
         self.move((screen.width() - self.width()) // 2, (screen.height() - self.height()) // 2)
-        
-        # Создаем виджеты для текста и прогресса
-        title_text = "Red Snow Man" if (self.snow_man and self.snow_man_swch) else "Remote Settings Management"
-        self.title = QLabel(title_text)
+
+        title_cfg = self.splash_config["title"]
+        self.title = QLabel(title_cfg["text"], self)
         self.title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.title.setStyleSheet("""
-            color: white; 
-            font-size: 20px; 
-            font-weight: 900; 
-            background: transparent;
-        """)
-        
+        self.title.setStyleSheet(
+            f"color: {title_cfg['color']}; font-size: {title_cfg['font_size']}px; "
+            f"font-weight: {title_cfg['font_weight']}; background: transparent;"
+        )
+        self.title.setVisible(title_cfg["visible"])
+
         shadow = QGraphicsDropShadowEffect()
-        shadow.setBlurRadius(12)
-        shadow.setColor(QColor(255, 0, 0, 230))
+        shadow.setBlurRadius(title_cfg["shadow_blur"])
+        shadow.setColor(QColor(*title_cfg["shadow_color"]))
         shadow.setOffset(0, 0)
         self.title.setGraphicsEffect(shadow)
 
-
-        self.version = QLabel(f"Версия {VERSION}")
+        version_cfg = self.splash_config["version"]
+        self.version = QLabel(version_cfg["text"], self)
         self.version.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.version.setStyleSheet("color: #ccc; font-size: 12px; background: transparent;")
-        
-        self.progress = QProgressBar()
-        self.progress.setRange(0, 100)  # Вместо (0, 0)
+        self.version.setStyleSheet(
+            f"color: {version_cfg['color']}; font-size: {version_cfg['font_size']}px; "
+            "background: transparent;"
+        )
+        self.version.setVisible(version_cfg["visible"])
+
+        progress_cfg = self.splash_config["progress"]
+        self.progress = QProgressBar(self)
+        self.progress.setRange(0, 100)
         self.progress.setValue(0)
-        self.progress.setStyleSheet("""
-            QProgressBar { 
-                background: rgba(180,0,0,90); 
-                border-radius: 9px; 
-            }
-            QProgressBar::chunk { 
-                background: rgba(200,0,0,200); 
-                border-radius: 4px; 
-            }
+        self.progress.setStyleSheet(f"""
+            QProgressBar {{
+                background: {progress_cfg['background']};
+                border-radius: {progress_cfg['border_radius']}px;
+                border: none;
+            }}
+            QProgressBar::chunk {{
+                background: {progress_cfg['chunk']};
+                border-radius: {max(1, progress_cfg['border_radius'] - 3)}px;
+            }}
         """)
-        
-        # Размещаем элементы в нижней части
-        layout = QVBoxLayout()
-        layout.addStretch()
-        layout.addWidget(self.title)
-        layout.addWidget(self.version)
-        layout.addWidget(self.progress)
-        layout.setContentsMargins(20, 20, 20, 20)
-        self.setLayout(layout)
-    
-    
+
+
+        if self.use_snowman:
+            layout = QVBoxLayout()
+            layout.addStretch()
+            layout.addWidget(self.title)
+            layout.addWidget(self.version)
+            layout.addWidget(self.progress)
+            layout.setContentsMargins(20, 20, 20, 20)
+            self.setLayout(layout)
+        else:
+            for widget, cfg in (
+                (self.title, title_cfg),
+                (self.version, version_cfg),
+                (self.progress, progress_cfg),
+            ):
+                if all(cfg.get(key) is not None for key in ("x", "y", "width", "height")):
+                    widget.setGeometry(cfg["x"], cfg["y"], cfg["width"], cfg["height"])
+
     def update_progress(self, value, text=""):
         self.progress.setValue(value)
         if text:
             self.version.setText(text)
 
     def get_splash_image(self):
-        """Возвращает имя файла splash screen на основе флагов"""
-        if self.snow_man and self.snow_man_swch:
+        if self.use_snowman:
             return 'splash_sm.png'
-        else:
-            return 'splash.png'
-    
+        return 'splash.png'
+
     def paintEvent(self, event):
         painter = QPainter(self)
         if not self.pixmap.isNull():
